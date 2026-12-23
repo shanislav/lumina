@@ -254,7 +254,11 @@ async def _finish(job: dict, status: str, note: str = "", result: str = "", data
 
 async def _loop() -> None:
     while True:
-        job = await _next()
+        try:
+            job = await _next()
+        except Exception:  # noqa: BLE001 — a busy database a moment must not stop the queue for good
+            logger.exception("Convert queue: looking for the next job failed")
+            job = None
         if not job:
             _wake.clear()
             try:                         # a job queued by another process (a script) is found within a minute
