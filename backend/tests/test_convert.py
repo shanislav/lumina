@@ -9,19 +9,18 @@ from app.db import DB_PATH, init_db
 from app.modules.convert import dv, handlers, jobs
 
 
-def test_subtitles_go_next_to_the_video_as_plex_reads_them():
+def test_text_subtitles_stay_inside_the_rest_go_next_to_the_video_as_plex_reads_them():
     info = {"subtitles": [
         {"index": 4, "codec_name": "subrip", "tags": {"language": "cze"}, "disposition": {"forced": 0}},
         {"index": 5, "codec_name": "subrip", "tags": {"language": "cze"}, "disposition": {"forced": 1}},
         {"index": 6, "codec_name": "hdmv_pgs_subtitle", "tags": {"language": "eng"}, "disposition": {"hearing_impaired": 1}},
-        {"index": 7, "codec_name": "ass", "tags": {}, "disposition": {}},
-        {"index": 8, "codec_name": "subrip", "tags": {"language": "cze"}, "disposition": {}},
+        {"index": 7, "codec_name": "ass", "tags": {"language": "cze"}, "disposition": {}},
+        {"index": 8, "codec_name": "ass", "tags": {}, "disposition": {}},
     ]}
-    out, left = dv.subtitle_outputs(info, "Film (2024)", {"Film (2024).cs.srt"})
-    names = [n for _, n, _ in out]
-    assert names == ["Film (2024).cs.1.srt", "Film (2024).cs.forced.srt", "Film (2024).en.sdh.sup",
-                     "Film (2024).und.ass", "Film (2024).cs.5.srt"]       # an existing file is never overwritten
-    assert [c for _, _, c in out] == ["srt", "srt", "copy", "ass", "srt"]
+    out, left = dv.subtitle_outputs(info, "Film (2024)", {"Film (2024).cs.ass"})
+    names = [n for _, n, _ in out]           # the subrip ones go into the MP4
+    assert names == ["Film (2024).en.sdh.sup", "Film (2024).cs.4.ass", "Film (2024).und.ass"]  # nothing overwritten
+    assert [c for _, _, c in out] == ["copy", "ass", "ass"]
     assert left == []
     _, left = dv.subtitle_outputs({"subtitles": [{"index": 3, "codec_name": "dvd_subtitle"}]}, "x", set())
     assert left == ["#3 dvd_subtitle"]                                       # the job stops, the file stays

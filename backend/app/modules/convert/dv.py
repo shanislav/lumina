@@ -4,8 +4,9 @@ Google TV Streamer (and other Android TV players) do not play Dolby Vision in MK
 the client drops it after two seconds and asks for a transcode the server's CPU cannot do. In MP4 it plays.
 
 ffmpeg ≥ 9 writes the DV configuration (dvvC) into MP4 with ``-strict unofficial`` (an older one did not — MP4Box
-was needed), keeping HDR10's mdcv/clli. One pass: video and audio copied into the MP4, subtitles out into files next
-to it (Plex reads them; an MP4 holds no PGS/ASS). The result must hold the same: the length, the DV configuration,
+was needed), keeping HDR10's mdcv/clli. One pass: video, audio and plain text subtitles (as MP4's own mov_text) into
+the MP4 — a TV's Plex plays a file with subtitles inside directly, while subtitles next to it make it stream the film
+(a Samsung stalls on 4K DV so); what an MP4 does not hold (PGS pictures, styled ASS) goes into files next to it. The result must hold the same: the length, the DV configuration,
 every audio track and the same number of DV metadata units (RPU) — the original goes only then."""
 
 import json
@@ -17,7 +18,8 @@ from app.core.mediainfo import normalize_language
 
 logger = logging.getLogger(__name__)
 
-TEXT_SUBS = {"subrip": "srt", "srt": "srt", "mov_text": "srt", "webvtt": "srt", "text": "srt", "ass": "ass", "ssa": "ass"}
+INSIDE_SUBS = {"subrip", "srt", "mov_text", "webvtt", "text"}  # plain text: into the MP4 (language, forced kept)
+TEXT_SUBS = {"ass": "ass", "ssa": "ass"}
 PICTURE_SUBS = {"hdmv_pgs_subtitle": "sup"}      # a DVD's VobSub needs mkvextract (idx + sub)
 RPU_PROBE_S = 60                                  # RPUs are counted in the first minute of both files
 LENGTH_TOLERANCE_S = 2.0
@@ -57,12 +59,14 @@ def needs_remux(path: str, info: dict | None = None) -> bool:
 
 
 def subtitle_outputs(info: dict, stem: str, taken: set[str]) -> tuple[list[tuple[int, str, str]], list[str]]:
-    """Each subtitle track → (stream index, file name next to the video, ffmpeg codec); and the tracks that cannot
-    go out this way (a DVD's VobSub) — the caller decides. Names as Plex reads them: "<video>.cs.forced.srt"."""
+    """Each subtitle track the MP4 does not hold → (stream index, file name next to the video, ffmpeg codec); and the
+    tracks that cannot go out this way (a DVD's VobSub) — the caller decides. Names as Plex reads them: "<video>.cs.forced.srt"."""
     out, left = [], []
     names = set(taken)
     for n, s in enumerate(info["subtitles"], 1):
         codec = s.get("codec_name") or ""
+        if codec in INSIDE_SUBS:
+            continue
         ext = TEXT_SUBS.get(codec) or PICTURE_SUBS.get(codec)
         if not ext:
             left.append(f"#{s['index']} {codec}")
@@ -74,7 +78,7 @@ def subtitle_outputs(info: dict, stem: str, taken: set[str]) -> tuple[list[tuple
         if name in names:
             name = f"{stem}.{suffix}.{n}.{ext}"
         names.add(name)
-        ffcodec = "copy" if ext == "sup" else ("ass" if ext == "ass" else "srt")
+        ffcodec = "copy" if ext == "sup" else "ass"
         out.append((s["index"], name, ffcodec))
     return out, left
 
@@ -111,7 +115,9 @@ def remux(src: str, work: str, stem: str, taken: set[str], progress=None) -> tup
         raise RemuxError(f"Titulky, které neumím vytáhnout ({', '.join(left)}) — soubor nechávám")
     os.makedirs(work, exist_ok=True)
     out = os.path.join(work, stem + ".mp4")
-    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", src, "-map", "0:v:0", "-map", "0:a?", "-c", "copy",
+    inside = [s["index"] for s in info["subtitles"] if s.get("codec_name") in INSIDE_SUBS]
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", src, "-map", "0:v:0", "-map", "0:a?",
+           *[a for i in inside for a in ("-map", f"0:{i}")], "-c", "copy", "-c:s", "mov_text",
            "-tag:v", "hvc1", "-strict", "experimental", "-movflags", "+faststart", out]
     sub_paths = []
     for index, name, codec in subs:
@@ -136,7 +142,7 @@ def remux(src: str, work: str, stem: str, taken: set[str], progress=None) -> tup
 
 
 def verify(src: str, out: str, info: dict | None = None) -> None:
-    """The MP4 holds the same as the MKV: length, DV configuration, audio tracks, RPU count."""
+    """The MP4 holds the same as the MKV: length, DV configuration, audio tracks, text subtitles, RPU count."""
     a = info or probe(src)
     b = probe(out)
     if abs(a["duration"] - b["duration"]) > LENGTH_TOLERANCE_S:
@@ -145,6 +151,9 @@ def verify(src: str, out: str, info: dict | None = None) -> None:
         raise RemuxError("V MP4 chybí Dolby Vision")
     if len(b["audio"]) != len(a["audio"]):
         raise RemuxError(f"Zvukové stopy nesedí ({len(a['audio'])} vs {len(b['audio'])})")
+    text = sum(1 for s in a["subtitles"] if s.get("codec_name") in INSIDE_SUBS)
+    if len(b["subtitles"]) != text:
+        raise RemuxError(f"Titulky nesedí ({text} vs {len(b['subtitles'])})")
     r1, r2 = rpu_count(src), rpu_count(out)
     if not r1 or r1 != r2:
         raise RemuxError(f"Metadata Dolby Vision nesedí (RPU {r1} vs {r2})")
